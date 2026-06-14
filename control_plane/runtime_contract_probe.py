@@ -26,6 +26,295 @@ class ProbeViolation:
     record_id: str = ""
 
 
+@dataclass(frozen=True)
+class TransitionResult:
+    allowed: bool
+    code: str
+    message: str
+    record_id: str = ""
+
+
+class DryRunRuntimeStateMachine:
+    """Minimal in-memory state machine for future lease/lock runtime checks."""
+
+    def __init__(self, records: Iterable[dict[str, Any]] | None = None):
+        self.records = list(records or [])
+
+    def dispatch_assignment(self, assignment: dict[str, Any]) -> TransitionResult:
+        duplicate = self._active_assignment_by_idempotency(assignment.get("idempotency_key"))
+        if duplicate:
+            assignment_id = duplicate.get("assignment_id", "")
+            self._audit(
+                "duplicate_dispatch_detected",
+                assignment_id=assignment_id,
+                idempotency_key=assignment.get("idempotency_key"),
+                result="blocked",
+            )
+            self._failure(
+                "duplicate_dispatch",
+                assignment_id=assignment_id,
+                retryable=False,
+                required_next_action="block_assignment",
+            )
+            return TransitionResult(False, "DUPLICATE_DISPATCH", "Duplicate dispatch blocked.", assignment_id)
+
+        assignment = dict(assignment)
+        assignment.setdefault("contract_type", "DispatchAssignment")
+        assignment.setdefault("status", "dispatched")
+        assignment["acceptance_authority"] = False
+        for field in PROMOTION_FIELDS:
+            assignment.pop(field, None)
+        self.records.append(assignment)
+        self._audit("assignment_created", assignment_id=assignment.get("assignment_id"), result="recorded")
+        return TransitionResult(True, "ASSIGNMENT_DISPATCHED", "Assignment dispatched.", assignment.get("assignment_id", ""))
+
+    def acquire_lease(self, lease: dict[str, Any]) -> TransitionResult:
+        assignment = self._assignment(lease.get("assignment_id"))
+        if not assignment:
+            return TransitionResult(False, "ASSIGNMENT_NOT_FOUND", "Assignment not found.")
+        lease = dict(lease)
+        lease.setdefault("contract_type", "WorkerLease")
+        lease["status"] = "active"
+        self.records.append(lease)
+        assignment["status"] = "leased"
+        assignment["lease_id"] = lease.get("lease_id")
+        self._audit("lease_acquired", assignment_id=assignment.get("assignment_id"), lease_id=lease.get("lease_id"))
+        return TransitionResult(True, "LEASE_ACQUIRED", "WorkerLease acquired.", lease.get("lease_id", ""))
+
+    def record_heartbeat(self, lease_id: str, heartbeat_at: str) -> TransitionResult:
+        lease = self._lease(lease_id)
+        if not lease:
+            return TransitionResult(False, "LEASE_NOT_FOUND", "WorkerLease not found.", lease_id)
+        if lease.get("status") not in {"active", "renewed"}:
+            return TransitionResult(False, "LEASE_INACTIVE", "Heartbeat rejected for inactive WorkerLease.", lease_id)
+        lease["heartbeat_at"] = heartbeat_at
+        lease["status"] = "renewed"
+        self._audit("heartbeat_recorded", assignment_id=lease.get("assignment_id"), lease_id=lease_id)
+        return TransitionResult(True, "HEARTBEAT_RECORDED", "Heartbeat recorded.", lease_id)
+
+    def acquire_source_lock(self, source_lock: dict[str, Any]) -> TransitionResult:
+        source_lock = dict(source_lock)
+        source_lock.setdefault("contract_type", "SourceLock")
+        source_lock["status"] = "active"
+        conflict = self._conflicting_lock(source_lock)
+        if conflict:
+            source_lock["status"] = "conflict"
+            self.records.append(source_lock)
+            self._audit(
+                "source_lock_conflict",
+                assignment_id=source_lock.get("assignment_id"),
+                lease_id=source_lock.get("lease_id"),
+                lock_id=source_lock.get("lock_id"),
+                result="blocked",
+            )
+            self._failure(
+                "source_lock_conflict",
+                assignment_id=source_lock.get("assignment_id"),
+                retryable=False,
+                required_next_action="block_assignment",
+            )
+            return TransitionResult(False, "OVERLAP_SOURCE_LOCK", "Overlapping SourceLock blocked.", source_lock.get("lock_id", ""))
+
+        self.records.append(source_lock)
+        self._audit(
+            "source_lock_acquired",
+            assignment_id=source_lock.get("assignment_id"),
+            lease_id=source_lock.get("lease_id"),
+            lock_id=source_lock.get("lock_id"),
+        )
+        return TransitionResult(True, "SOURCE_LOCK_ACQUIRED", "SourceLock acquired.", source_lock.get("lock_id", ""))
+
+    def complete_assignment(
+        self,
+        assignment_id: str,
+        lease_id: str,
+        completed_at: str,
+        target_head: str,
+    ) -> TransitionResult:
+        assignment = self._assignment(assignment_id)
+        lease = self._lease(lease_id)
+        if not assignment or not lease:
+            return TransitionResult(False, "COMPLETION_TARGET_NOT_FOUND", "Assignment or WorkerLease not found.", assignment_id)
+        stale_reason = self._stale_completion_reason(lease, completed_at, target_head)
+        if stale_reason:
+            self._audit(
+                "completion_rejected_stale",
+                assignment_id=assignment_id,
+                lease_id=lease_id,
+                result="rejected",
+                notes=stale_reason,
+            )
+            self._failure(
+                "stale_completion",
+                assignment_id=assignment_id,
+                lease_id=lease_id,
+                retryable=False,
+                required_next_action="human_required",
+                error_summary=stale_reason,
+            )
+            return TransitionResult(False, "STALE_LEASE_COMPLETION", stale_reason, assignment_id)
+
+        assignment["status"] = "completed"
+        assignment["lease_id"] = lease_id
+        assignment["completed_at"] = completed_at
+        assignment["target_head"] = target_head
+        assignment["acceptance_authority"] = False
+        for field in PROMOTION_FIELDS:
+            assignment.pop(field, None)
+        lease["status"] = "released"
+        lease["released_at"] = completed_at
+        self._audit("completion_received", assignment_id=assignment_id, lease_id=lease_id)
+        return TransitionResult(True, "COMPLETION_RECORDED", "Mechanical completion recorded.", assignment_id)
+
+    def cancel_assignment(self, assignment_id: str, cancellation_at: str, reason: str = "") -> TransitionResult:
+        assignment = self._assignment(assignment_id)
+        if not assignment:
+            return TransitionResult(False, "ASSIGNMENT_NOT_FOUND", "Assignment not found.", assignment_id)
+        assignment["cancellation_requested_at"] = cancellation_at
+        if reason:
+            assignment["cancellation_reason"] = reason
+        completed_at = _parse_time(assignment.get("completed_at"))
+        cancelled_at = _parse_time(cancellation_at)
+        if completed_at and cancelled_at and cancelled_at > completed_at:
+            self._audit("assignment_cancelled", assignment_id=assignment_id, result="recorded", notes="audit_only_after_completion")
+            self._failure(
+                "cancellation_after_completion",
+                assignment_id=assignment_id,
+                retryable=False,
+                required_next_action="record_only",
+            )
+            return TransitionResult(True, "CANCELLATION_AUDIT_ONLY", "Cancellation after completion recorded as audit-only.", assignment_id)
+
+        assignment["status"] = "cancelled"
+        self._audit("assignment_cancelled", assignment_id=assignment_id)
+        return TransitionResult(True, "ASSIGNMENT_CANCELLED", "Assignment cancelled.", assignment_id)
+
+    def record_failure(self, failure: dict[str, Any]) -> TransitionResult:
+        failure = dict(failure)
+        failure.setdefault("contract_type", "FailureRecord")
+        self.records.append(failure)
+        self._audit("failure_recorded", assignment_id=failure.get("assignment_id"), failure_id=failure.get("failure_id"))
+        return TransitionResult(True, "FAILURE_RECORDED", "FailureRecord recorded.", failure.get("failure_id", ""))
+
+    def retry_assignment(self, assignment_id: str) -> TransitionResult:
+        for failure in self._failures_for_assignment(assignment_id):
+            if failure.get("retryable") is False:
+                self._audit("retry_rejected", assignment_id=assignment_id, result="rejected")
+                self._failure(
+                    "retry_non_retryable",
+                    assignment_id=assignment_id,
+                    retryable=False,
+                    required_next_action="human_required",
+                )
+                return TransitionResult(False, "RETRY_NON_RETRYABLE_FAILURE", "Retry blocked for non-retryable failure.", assignment_id)
+        self._audit("retry_scheduled", assignment_id=assignment_id)
+        return TransitionResult(True, "RETRY_SCHEDULED", "Retry scheduled.", assignment_id)
+
+    def _assignment(self, assignment_id: Any) -> dict[str, Any] | None:
+        return next(
+            (
+                record for record in self.records
+                if record.get("contract_type") == "DispatchAssignment"
+                and record.get("assignment_id") == assignment_id
+            ),
+            None,
+        )
+
+    def _lease(self, lease_id: Any) -> dict[str, Any] | None:
+        return next(
+            (
+                record for record in self.records
+                if record.get("contract_type") == "WorkerLease"
+                and record.get("lease_id") == lease_id
+            ),
+            None,
+        )
+
+    def _active_assignment_by_idempotency(self, idempotency_key: Any) -> dict[str, Any] | None:
+        if not idempotency_key:
+            return None
+        return next(
+            (
+                record for record in self.records
+                if record.get("contract_type") == "DispatchAssignment"
+                and record.get("idempotency_key") == idempotency_key
+                and record.get("status") in ACTIVE_ASSIGNMENT_STATUSES
+            ),
+            None,
+        )
+
+    def _conflicting_lock(self, candidate: dict[str, Any]) -> dict[str, Any] | None:
+        for record in self.records:
+            if record.get("contract_type") != "SourceLock":
+                continue
+            if record.get("status") not in ACTIVE_LOCK_STATUSES:
+                continue
+            if record.get("repo_id") != candidate.get("repo_id"):
+                continue
+            if not _paths_overlap(record.get("path_set", []), candidate.get("path_set", [])):
+                continue
+            if {record.get("lock_mode"), candidate.get("lock_mode")}.isdisjoint(WRITE_LOCK_MODES):
+                continue
+            return record
+        return None
+
+    def _failures_for_assignment(self, assignment_id: str) -> list[dict[str, Any]]:
+        return [
+            record for record in self.records
+            if record.get("contract_type") == "FailureRecord"
+            and record.get("assignment_id") == assignment_id
+        ]
+
+    def _stale_completion_reason(self, lease: dict[str, Any], completed_at: str, target_head: str) -> str:
+        completed = _parse_time(completed_at)
+        expires = _parse_time(lease.get("expires_at"))
+        if completed and expires and completed > expires:
+            return "Completion arrived after WorkerLease expiry."
+        if lease.get("status") in {"expired", "cancelled", "stale", "rejected"}:
+            return f"Completion references inactive WorkerLease status: {lease.get('status')}."
+        if lease.get("target_head") != target_head:
+            return "Completion target_head does not match WorkerLease target_head."
+        return ""
+
+    def _audit(self, event_type: str, **fields: Any) -> None:
+        event = {
+            "contract_type": "AuditEvent",
+            "event_id": self._next_id("audit", "AuditEvent", "event_id"),
+            "event_type": event_type,
+            "result": fields.pop("result", "recorded"),
+        }
+        event.update({key: value for key, value in fields.items() if value is not None})
+        self.records.append(event)
+
+    def _failure(
+        self,
+        failure_type: str,
+        assignment_id: Any,
+        retryable: bool,
+        required_next_action: str,
+        **fields: Any,
+    ) -> None:
+        failure = {
+            "contract_type": "FailureRecord",
+            "failure_id": self._next_id("failure", "FailureRecord", "failure_id"),
+            "assignment_id": assignment_id,
+            "failure_type": failure_type,
+            "retryable": retryable,
+            "required_next_action": required_next_action,
+            "final_verdict_allowed": False,
+        }
+        failure.update({key: value for key, value in fields.items() if value is not None})
+        self.records.append(failure)
+
+    def _next_id(self, prefix: str, contract_type: str, id_field: str) -> str:
+        count = sum(
+            1 for record in self.records
+            if record.get("contract_type") == contract_type
+            and record.get(id_field)
+        )
+        return f"{prefix}-{count + 1}"
+
+
 def probe_runtime_contracts(records: Iterable[dict[str, Any]]) -> list[ProbeViolation]:
     """Detect unsafe coordination states without touching external runtime."""
     record_list = list(records)

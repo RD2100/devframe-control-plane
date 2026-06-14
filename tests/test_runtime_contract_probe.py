@@ -2,7 +2,10 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from control_plane.runtime_contract_probe import probe_runtime_contracts
+from control_plane.runtime_contract_probe import (
+    DryRunRuntimeStateMachine,
+    probe_runtime_contracts,
+)
 
 
 def assignment(**overrides):
@@ -151,3 +154,116 @@ def test_dispatch_success_cannot_claim_task_success():
     ]
 
     assert "DISPATCH_PROMOTED_TO_TASK_SUCCESS" in violation_codes(records)
+
+
+def test_state_machine_records_happy_path_without_final_verdict():
+    machine = DryRunRuntimeStateMachine()
+
+    assert machine.dispatch_assignment(assignment()).allowed
+    assert machine.acquire_lease(lease()).allowed
+    assert machine.record_heartbeat("lease-1", "2026-06-15T09:50:00Z").allowed
+    assert machine.acquire_source_lock(source_lock()).allowed
+    result = machine.complete_assignment(
+        "assign-1",
+        "lease-1",
+        "2026-06-15T09:59:00Z",
+        "abcdef1",
+    )
+
+    completed = next(record for record in machine.records if record.get("contract_type") == "DispatchAssignment")
+    assert result.allowed
+    assert completed["status"] == "completed"
+    assert completed["acceptance_authority"] is False
+    assert "task_success" not in completed
+    assert "final_verdict" not in completed
+    assert probe_runtime_contracts(machine.records) == []
+
+
+def test_state_machine_duplicate_dispatch_blocks_second_active_assignment():
+    machine = DryRunRuntimeStateMachine()
+
+    first = machine.dispatch_assignment(assignment(assignment_id="assign-1"))
+    second = machine.dispatch_assignment(assignment(assignment_id="assign-2"))
+
+    active_assignments = [
+        record for record in machine.records
+        if record.get("contract_type") == "DispatchAssignment"
+        and record.get("status") in {"created", "queued", "leased", "dispatched"}
+    ]
+    assert first.allowed
+    assert not second.allowed
+    assert second.code == "DUPLICATE_DISPATCH"
+    assert len(active_assignments) == 1
+    assert any(record.get("event_type") == "duplicate_dispatch_detected" for record in machine.records)
+    assert any(record.get("failure_type") == "duplicate_dispatch" for record in machine.records)
+
+
+def test_state_machine_blocks_stale_completion():
+    machine = DryRunRuntimeStateMachine([
+        assignment(status="leased", lease_id="lease-1"),
+        lease(status="expired"),
+    ])
+
+    result = machine.complete_assignment(
+        "assign-1",
+        "lease-1",
+        "2026-06-15T10:01:00Z",
+        "abcdef1",
+    )
+
+    assert not result.allowed
+    assert result.code == "STALE_LEASE_COMPLETION"
+    assert any(record.get("event_type") == "completion_rejected_stale" for record in machine.records)
+    assert any(record.get("failure_type") == "stale_completion" for record in machine.records)
+
+
+def test_state_machine_blocks_overlap_source_lock():
+    machine = DryRunRuntimeStateMachine([
+        source_lock(lock_id="lock-1", path_set=["control_plane"]),
+    ])
+
+    result = machine.acquire_source_lock(
+        source_lock(
+            lock_id="lock-2",
+            assignment_id="assign-2",
+            lease_id="lease-2",
+            path_set=["control_plane/runtime_contract_probe.py"],
+        )
+    )
+
+    assert not result.allowed
+    assert result.code == "OVERLAP_SOURCE_LOCK"
+    assert any(record.get("event_type") == "source_lock_conflict" for record in machine.records)
+    assert any(record.get("failure_type") == "source_lock_conflict" for record in machine.records)
+
+
+def test_state_machine_cancellation_after_completion_is_audit_only():
+    machine = DryRunRuntimeStateMachine([
+        assignment(status="completed", completed_at="2026-06-15T10:00:00Z"),
+    ])
+
+    result = machine.cancel_assignment(
+        "assign-1",
+        "2026-06-15T10:01:00Z",
+        reason="late user cancellation",
+    )
+
+    completed = next(record for record in machine.records if record.get("contract_type") == "DispatchAssignment")
+    assert result.allowed
+    assert result.code == "CANCELLATION_AUDIT_ONLY"
+    assert completed["status"] == "completed"
+    assert any(record.get("event_type") == "assignment_cancelled" for record in machine.records)
+    assert any(record.get("failure_type") == "cancellation_after_completion" for record in machine.records)
+
+
+def test_state_machine_blocks_retry_non_retryable_failure():
+    machine = DryRunRuntimeStateMachine([
+        failure(retryable=False),
+    ])
+
+    result = machine.retry_assignment("assign-1")
+
+    assert not result.allowed
+    assert result.code == "RETRY_NON_RETRYABLE_FAILURE"
+    assert any(record.get("event_type") == "retry_rejected" for record in machine.records)
+    assert any(record.get("failure_type") == "retry_non_retryable" for record in machine.records)
