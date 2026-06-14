@@ -1,0 +1,378 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-acceptance/schemas/agent-runtime/control-plane-runtime-contracts.schema.json",
+  "title": "ControlPlaneRuntimeContracts",
+  "description": "Phase 1/2-pre contract-layer inputs for future dry-run control-plane runtime. These records do not authorize live execution or final governance acceptance.",
+  "oneOf": [
+    { "$ref": "#/$defs/DispatchAssignment" },
+    { "$ref": "#/$defs/WorkerLease" },
+    { "$ref": "#/$defs/SourceLock" },
+    { "$ref": "#/$defs/AuditEvent" },
+    { "$ref": "#/$defs/FailureRecord" }
+  ],
+  "$defs": {
+    "isoDateTime": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "pathArray": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "evidenceRefs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "targetHead": {
+      "type": "string",
+      "description": "Expected repository HEAD for stale-completion and overlap checks.",
+      "pattern": "^[0-9a-fA-F]{7,40}$"
+    },
+    "DispatchAssignment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_type",
+        "contract_version",
+        "assignment_id",
+        "plan_id",
+        "task_id",
+        "task_spec_ref",
+        "idempotency_key",
+        "worker_role",
+        "target_repo",
+        "target_path",
+        "target_head",
+        "dispatch_method",
+        "status",
+        "created_at",
+        "read_set",
+        "write_set",
+        "forbidden_paths",
+        "acceptance_authority",
+        "runtime_execution_authorized"
+      ],
+      "properties": {
+        "contract_type": { "const": "DispatchAssignment" },
+        "contract_version": { "const": "1.0" },
+        "assignment_id": { "$ref": "#/$defs/id" },
+        "plan_id": { "$ref": "#/$defs/id" },
+        "task_id": { "$ref": "#/$defs/id" },
+        "task_spec_ref": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Reference to the TaskSpec. DispatchAssignment carries routing metadata and does not replace TaskSpec semantics."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 16,
+          "description": "Stable key used to reject duplicate dispatch of the same logical work."
+        },
+        "worker_role": { "$ref": "#/$defs/id" },
+        "parallel_group_id": { "$ref": "#/$defs/id" },
+        "target_repo": { "$ref": "#/$defs/id" },
+        "target_path": { "$ref": "#/$defs/id" },
+        "target_head": { "$ref": "#/$defs/targetHead" },
+        "dispatch_method": {
+          "type": "string",
+          "enum": ["codex_direct", "opencode", "cdp_write_adapter", "dry_run_only"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["created", "queued", "leased", "dispatched", "completed", "failed", "cancelled", "expired", "blocked"]
+        },
+        "created_at": { "$ref": "#/$defs/isoDateTime" },
+        "queued_at": { "$ref": "#/$defs/isoDateTime" },
+        "dispatched_at": { "$ref": "#/$defs/isoDateTime" },
+        "completed_at": { "$ref": "#/$defs/isoDateTime" },
+        "lease_id": { "$ref": "#/$defs/id" },
+        "depends_on": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/id" },
+          "uniqueItems": true
+        },
+        "read_set": { "$ref": "#/$defs/pathArray" },
+        "write_set": { "$ref": "#/$defs/pathArray" },
+        "forbidden_paths": { "$ref": "#/$defs/pathArray" },
+        "cancellation_requested_at": { "$ref": "#/$defs/isoDateTime" },
+        "cancellation_reason": { "type": "string" },
+        "evidence_refs": { "$ref": "#/$defs/evidenceRefs" },
+        "acceptance_authority": {
+          "const": false,
+          "description": "DispatchAssignment completion is not governance acceptance."
+        },
+        "runtime_execution_authorized": {
+          "const": false,
+          "description": "Phase 1/2-pre records are dry-run contracts only."
+        }
+      }
+    },
+    "WorkerLease": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_type",
+        "contract_version",
+        "lease_id",
+        "assignment_id",
+        "task_id",
+        "worker_id",
+        "worker_role",
+        "target_repo",
+        "target_path",
+        "target_head",
+        "status",
+        "acquired_at",
+        "expires_at",
+        "heartbeat_at",
+        "read_set",
+        "write_set",
+        "source_lock_ids",
+        "completion_policy"
+      ],
+      "properties": {
+        "contract_type": { "const": "WorkerLease" },
+        "contract_version": { "const": "1.0" },
+        "lease_id": { "$ref": "#/$defs/id" },
+        "assignment_id": { "$ref": "#/$defs/id" },
+        "task_id": { "$ref": "#/$defs/id" },
+        "worker_id": { "$ref": "#/$defs/id" },
+        "worker_role": { "$ref": "#/$defs/id" },
+        "target_repo": { "$ref": "#/$defs/id" },
+        "target_path": { "$ref": "#/$defs/id" },
+        "target_head": { "$ref": "#/$defs/targetHead" },
+        "status": {
+          "type": "string",
+          "enum": ["offered", "active", "renewed", "released", "expired", "cancelled", "stale", "rejected"]
+        },
+        "acquired_at": { "$ref": "#/$defs/isoDateTime" },
+        "expires_at": { "$ref": "#/$defs/isoDateTime" },
+        "heartbeat_at": { "$ref": "#/$defs/isoDateTime" },
+        "renewal_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "released_at": { "$ref": "#/$defs/isoDateTime" },
+        "release_reason": { "type": "string" },
+        "read_set": { "$ref": "#/$defs/pathArray" },
+        "write_set": { "$ref": "#/$defs/pathArray" },
+        "source_lock_ids": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/id" },
+          "uniqueItems": true
+        },
+        "lease_scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "parallel_group_id": { "$ref": "#/$defs/id" },
+            "protected_paths": { "$ref": "#/$defs/pathArray" }
+          }
+        },
+        "completion_policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "reject_if_lease_expired",
+            "reject_if_head_changed",
+            "reject_if_assignment_cancelled"
+          ],
+          "properties": {
+            "reject_if_lease_expired": { "const": true },
+            "reject_if_head_changed": { "const": true },
+            "reject_if_assignment_cancelled": { "const": true }
+          }
+        }
+      }
+    },
+    "SourceLock": {
+      "type": "object",
+      "description": "Runtime coordination lock for repo paths. This is distinct from SourceLockRecord, which pins external skill sources for Phase 6 quarantine review.",
+      "additionalProperties": false,
+      "required": [
+        "contract_type",
+        "contract_version",
+        "lock_id",
+        "assignment_id",
+        "lease_id",
+        "repo_id",
+        "repo_path",
+        "target_head",
+        "lock_scope",
+        "lock_mode",
+        "path_set",
+        "status",
+        "created_at",
+        "expires_at",
+        "conflict_policy",
+        "protected_files_touched"
+      ],
+      "properties": {
+        "contract_type": { "const": "SourceLock" },
+        "contract_version": { "const": "1.0" },
+        "lock_id": { "$ref": "#/$defs/id" },
+        "assignment_id": { "$ref": "#/$defs/id" },
+        "lease_id": { "$ref": "#/$defs/id" },
+        "repo_id": { "$ref": "#/$defs/id" },
+        "repo_path": { "$ref": "#/$defs/id" },
+        "target_head": { "$ref": "#/$defs/targetHead" },
+        "lock_scope": {
+          "type": "string",
+          "enum": ["repo", "directory", "file_set"]
+        },
+        "lock_mode": {
+          "type": "string",
+          "enum": ["read", "write", "exclusive"]
+        },
+        "path_set": { "$ref": "#/$defs/pathArray" },
+        "status": {
+          "type": "string",
+          "enum": ["requested", "active", "released", "expired", "conflict", "cancelled"]
+        },
+        "created_at": { "$ref": "#/$defs/isoDateTime" },
+        "expires_at": { "$ref": "#/$defs/isoDateTime" },
+        "released_at": { "$ref": "#/$defs/isoDateTime" },
+        "conflict_policy": {
+          "type": "string",
+          "enum": ["block", "serialize", "human_required"]
+        },
+        "conflicts_with": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/id" },
+          "uniqueItems": true
+        },
+        "protected_files_touched": { "type": "boolean" }
+      }
+    },
+    "AuditEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_type",
+        "contract_version",
+        "event_id",
+        "event_type",
+        "occurred_at",
+        "actor",
+        "repo_id",
+        "target_head",
+        "result"
+      ],
+      "properties": {
+        "contract_type": { "const": "AuditEvent" },
+        "contract_version": { "const": "1.0" },
+        "event_id": { "$ref": "#/$defs/id" },
+        "event_type": {
+          "type": "string",
+          "enum": [
+            "assignment_created",
+            "duplicate_dispatch_detected",
+            "lease_acquired",
+            "heartbeat_recorded",
+            "source_lock_acquired",
+            "source_lock_conflict",
+            "completion_received",
+            "completion_rejected_stale",
+            "assignment_cancelled",
+            "failure_recorded",
+            "retry_scheduled",
+            "retry_rejected",
+            "final_verdict_refused"
+          ]
+        },
+        "occurred_at": { "$ref": "#/$defs/isoDateTime" },
+        "actor": { "$ref": "#/$defs/id" },
+        "repo_id": { "$ref": "#/$defs/id" },
+        "target_head": { "$ref": "#/$defs/targetHead" },
+        "assignment_id": { "$ref": "#/$defs/id" },
+        "lease_id": { "$ref": "#/$defs/id" },
+        "lock_id": { "$ref": "#/$defs/id" },
+        "failure_id": { "$ref": "#/$defs/id" },
+        "idempotency_key": { "type": "string" },
+        "result": {
+          "type": "string",
+          "enum": ["recorded", "blocked", "rejected", "human_required"]
+        },
+        "command_summary": { "type": "string" },
+        "evidence_refs": { "$ref": "#/$defs/evidenceRefs" },
+        "notes": { "type": "string" }
+      }
+    },
+    "FailureRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_type",
+        "contract_version",
+        "failure_id",
+        "assignment_id",
+        "failure_type",
+        "phase",
+        "observed_at",
+        "retryable",
+        "required_next_action",
+        "final_verdict_allowed"
+      ],
+      "properties": {
+        "contract_type": { "const": "FailureRecord" },
+        "contract_version": { "const": "1.0" },
+        "failure_id": { "$ref": "#/$defs/id" },
+        "assignment_id": { "$ref": "#/$defs/id" },
+        "lease_id": { "$ref": "#/$defs/id" },
+        "worker_id": { "$ref": "#/$defs/id" },
+        "failure_type": {
+          "type": "string",
+          "enum": [
+            "duplicate_dispatch",
+            "stale_completion",
+            "lease_expired",
+            "source_lock_conflict",
+            "cancellation_after_completion",
+            "retry_non_retryable",
+            "timeout",
+            "runtime_unavailable",
+            "artifact_missing",
+            "unknown"
+          ]
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["pre_dispatch", "dispatch", "lease", "execution", "completion", "review", "retry"]
+        },
+        "observed_at": { "$ref": "#/$defs/isoDateTime" },
+        "retryable": { "type": "boolean" },
+        "retry_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "required_next_action": {
+          "type": "string",
+          "enum": ["record_only", "retry_allowed", "block_assignment", "human_required"]
+        },
+        "final_verdict_allowed": {
+          "const": false,
+          "description": "A control-plane failure record cannot approve or reject the task outcome."
+        },
+        "blocked_by": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/id" },
+          "uniqueItems": true
+        },
+        "error_summary": { "type": "string" },
+        "evidence_refs": { "$ref": "#/$defs/evidenceRefs" }
+      }
+    }
+  }
+}

@@ -23,6 +23,7 @@ This directory contains JSON Schema definitions for the core integration contrac
 | 12 | `chain-evidence.schema.json` | Role/session chain for an @go run |
 | 13 | `multi-agent-gate0-preflight.schema.json` | Read-only readiness report for multi-agent / multi-GPT pilot startup |
 | 14 | `multi-agent-dispatch-plan.schema.json` | Read-only first-wave worker assignment packet with conflict boundaries |
+| 15 | `control-plane-runtime-contracts.schema.json` | Phase 1/2-pre dispatch, lease, runtime SourceLock, audit, and failure coordination contracts |
 
 ## Constraints
 
@@ -33,3 +34,4 @@ This directory contains JSON Schema definitions for the core integration contrac
   - MemoryUpdateRecord status: `proposed` only for new records (no `approved` at agent level)
   - GateResult signer_role: must not be `executor`, `fixer`, or `coder`
 - Forbidden patterns (MCP config modification, UI-TARS/computer-use, package managers, external script execution) are documented in descriptions and NOT listed as permitted values.
+- Control-plane runtime contracts are coordination inputs only: dispatch, dry-run, lease, heartbeat, lock, and artifact status must not be promoted to final task success.

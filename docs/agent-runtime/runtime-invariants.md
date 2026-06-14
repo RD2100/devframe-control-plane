@@ -567,6 +567,84 @@ P0 invariants cannot be downgraded by P1-P4 considerations. No exception path ex
 
 ---
 
+## Category 19: Control-Plane Coordination Boundary
+
+### INV-041: Mechanical Dispatch Is Not Task Success
+
+| Field | Value |
+|-------|-------|
+| **ID** | INV-041 |
+| **Priority** | P0 (Hard Stop) |
+| **Scope** | Control-plane dispatch, dry-run, and worker coordination |
+| **Rule** | Dispatch success, dry-run submission success, lease acquisition, heartbeat freshness, source lock acquisition, artifact creation, or assignment completion must not be reported as task success, reviewer acceptance, governance acceptance, release approval, or final verdict. |
+| **Violation Example** | A dry-run submission adapter returns success and the task is marked accepted without an independent reviewer verdict. |
+| **Detection** | Cross-check `DispatchAssignment`, `WorkerLease`, `SourceLock`, `AuditEvent`, and `FailureRecord` records against GateResult, Review, and ExecutionReport status fields. |
+| **Gate Decision on Violation** | BLOCKED. Downgrade the claim to a mechanical status and require independent review. |
+
+### INV-042: Duplicate Dispatch Must Be Idempotent Or Blocked
+
+| Field | Value |
+|-------|-------|
+| **ID** | INV-042 |
+| **Priority** | P1 (Scope Control) |
+| **Scope** | Control-plane dispatch |
+| **Rule** | A second active dispatch with the same `idempotency_key` must link to the existing assignment or be blocked. It must not create a second active worker lease. |
+| **Violation Example** | Two workers receive the same TaskSpec and both obtain active leases for the same target write set. |
+| **Detection** | Compare active `DispatchAssignment.idempotency_key` values and active `WorkerLease.assignment_id` values. |
+| **Gate Decision on Violation** | FAILED. Record `duplicate_dispatch` and block the duplicate assignment. |
+
+### INV-043: Stale Lease Completion Must Be Rejected
+
+| Field | Value |
+|-------|-------|
+| **ID** | INV-043 |
+| **Priority** | P1 (Scope Control) |
+| **Scope** | Worker lease completion |
+| **Rule** | A completion received after lease expiry, after assignment cancellation, or against a changed target HEAD must be rejected as stale. |
+| **Violation Example** | A worker reports completion after `WorkerLease.expires_at`, and control-plane accepts the completion as current. |
+| **Detection** | Compare completion timestamp and target HEAD against `WorkerLease.expires_at`, `WorkerLease.target_head`, and assignment cancellation fields. |
+| **Gate Decision on Violation** | FAILED. Emit `completion_rejected_stale` and `stale_completion` records. |
+
+### INV-044: Overlapping Write Locks Must Not Run In Parallel
+
+| Field | Value |
+|-------|-------|
+| **ID** | INV-044 |
+| **Priority** | P1 (Scope Control) |
+| **Scope** | Runtime SourceLock coordination |
+| **Rule** | Active `SourceLock` records with overlapping paths must be blocked, serialized, or escalated when at least one lock is `write` or `exclusive`. |
+| **Violation Example** | Two workers modify the same source file under separate active write locks. |
+| **Detection** | Intersect active `SourceLock.path_set` values and compare `lock_mode`. |
+| **Gate Decision on Violation** | FAILED. Emit `source_lock_conflict` and block unsafe parallel execution. |
+
+### INV-045: Cancellation Must Not Rewrite Reviewed Completion
+
+| Field | Value |
+|-------|-------|
+| **ID** | INV-045 |
+| **Priority** | P1 (Scope Control) |
+| **Scope** | Assignment cancellation |
+| **Rule** | Cancellation after a mechanical completion must be recorded as an audit fact. It must not silently rewrite an independent review verdict or release approval. |
+| **Violation Example** | An assignment is reviewed, then a late cancellation mutates the final accepted state without reviewer action. |
+| **Detection** | Compare cancellation timestamps against completion, Review, GateResult, and release records. |
+| **Gate Decision on Violation** | FAILED. Require reviewer or human decision for any post-review state change. |
+
+### INV-046: Non-Retryable Failure Must Not Auto-Retry
+
+| Field | Value |
+|-------|-------|
+| **ID** | INV-046 |
+| **Priority** | P1 (Scope Control) |
+| **Scope** | Retry scheduling |
+| **Rule** | A `FailureRecord` with `retryable: false` must block automatic retry. A new assignment requires human authorization or an explicit governance path. |
+| **Violation Example** | A source lock conflict marked non-retryable is automatically resubmitted to another worker. |
+| **Detection** | Compare retry requests against active `FailureRecord.retryable` values. |
+| **Gate Decision on Violation** | FAILED. Emit `retry_rejected` and require human authorization. |
+
+See [control-plane-runtime-contracts.md](control-plane-runtime-contracts.md) for the Phase 1/2-pre contract definitions and dry-run negative case design inputs.
+
+---
+
 ## Invariant Summary
 
 | ID | Category | Priority | Short Name |
@@ -611,6 +689,12 @@ P0 invariants cannot be downgraded by P1-P4 considerations. No exception path ex
 | INV-038 | Input Validation | P0 | Task Input Validation at Boundary |
 | INV-039 | Input Validation | P1 | RunSpec Field Validation |
 | INV-040 | Input Validation | P1 | EvidenceIndex Path Validation |
+| INV-041 | Control-Plane Coordination Boundary | P0 | Mechanical Dispatch Is Not Task Success |
+| INV-042 | Control-Plane Coordination Boundary | P1 | Duplicate Dispatch Must Be Idempotent Or Blocked |
+| INV-043 | Control-Plane Coordination Boundary | P1 | Stale Lease Completion Must Be Rejected |
+| INV-044 | Control-Plane Coordination Boundary | P1 | Overlapping Write Locks Must Not Run In Parallel |
+| INV-045 | Control-Plane Coordination Boundary | P1 | Cancellation Must Not Rewrite Reviewed Completion |
+| INV-046 | Control-Plane Coordination Boundary | P1 | Non-Retryable Failure Must Not Auto-Retry |
 
 ---
 
@@ -648,6 +732,7 @@ No P0 invariant may be downgraded by a P1, P2, P3, or P4 consideration. P0 viola
 | Command injection | INV-036 |
 | Path traversal | INV-037 |
 | Input validation | INV-038, INV-039, INV-040 |
+| Control-plane coordination boundary | INV-041, INV-042, INV-043, INV-044, INV-045, INV-046 |
 | Exit code contract | INV-010 |
 | Dirty baseline protection | INV-004 |
 

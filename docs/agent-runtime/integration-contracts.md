@@ -459,6 +459,14 @@ MemoryUpdateRecord (independent, proposed-only in Phase 0-5)
 These are notes on external system interfaces. They are NOT core contracts.
 Core contracts are the 8 defined above.
 
+### Coordination Extension Contracts (Phase 1/2-pre)
+
+The control-plane coordination extensions are documented in [control-plane-runtime-contracts.md](control-plane-runtime-contracts.md) and schematized by [control-plane-runtime-contracts.schema.json](../../schemas/agent-runtime/control-plane-runtime-contracts.schema.json).
+
+They cover `DispatchAssignment`, `WorkerLease`, runtime `SourceLock`, `AuditEvent`, and `FailureRecord`.
+
+These records are orchestration evidence only. Dispatch success, dry-run submission success, lease ownership, heartbeat freshness, source lock acquisition, artifact creation, or assignment completion must not be promoted to task success, reviewer acceptance, governance acceptance, release approval, or final verdict.
+
 ### A1: ai-workflow-hub (Upstream CLI)
 - **Status**: FIXED (Batch E) -- README.md references corrected to `D:\dev-frame`. Claude memory alias `D--devFrame` remains as P3 cosmetic issue.
 - **Interface**: CLI via `$env:AI_WORKFLOW_HUB`
