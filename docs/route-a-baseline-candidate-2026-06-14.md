@@ -2,11 +2,11 @@
 
 ## Verdict
 
-Status: candidate_not_frozen.
+Status: local_clean_baseline_candidate.
 
-The control-plane core is ready for Route A baseline review, but it is not a
-frozen clean baseline yet. The remaining gate is human approval for git state
-mutation, followed by commit and a fresh clean-worktree verification pass.
+The control-plane core is now implemented, locally committed, and verified as a
+clean Route A baseline candidate. It is not a remote release yet because push,
+tag, and release publication remain out of scope for this record.
 
 ## Scope
 
@@ -23,7 +23,7 @@ Excluded:
 
 - Live CDP stabilization.
 - Mojibake cleanup in historical docs and source strings.
-- Route A commit, tag, push, or release publication.
+- Route A tag, push, or release publication.
 - `CURRENT_STATE.yaml` mutation.
 
 ## Evidence
@@ -39,11 +39,14 @@ Excluded:
 
 Latest post-record verification:
 
-- `python -m pytest tests -q` -> `73 passed in 7.75s`.
+- `python -m pytest tests -q` -> `73 passed in 8.83s`.
 - `python -m control_plane.cli doctor` -> `Doctor: 9/9 checks passed`.
 - `git diff --check` -> exit 0, line-ending warnings only.
-- `git status --short --branch` -> dirty candidate changes remain, no
-  tracked `artifacts/run_history.jsonl` drift.
+- `python setup.py sdist bdist_wheel` -> wheel and sdist generated.
+- Installed wheel smoke from a temp directory -> `devframe doctor` 9/9 and
+  `devframe init paper_iteration` created template files.
+- `git status --short --branch` -> local branch ahead of `origin/main`, no
+  dirty tracked or untracked baseline entries.
 
 Generated package artifacts:
 
@@ -54,34 +57,28 @@ Generated package artifacts:
 
 Branch: `main`.
 
-Dirty by design:
+Local commits contain:
 
 - Release and runtime fixes in code, tests, setup metadata, and `.gitignore`.
 - `/rdinit` assets: `AGENTS.md`, `docs/agent-runtime/`, `rules/`,
   `templates/runtime-bootstrap/`, and governance schemas under `schemas/`.
-- New package marker files: `pipelines/__init__.py`, `schemas/__init__.py`,
+- Package marker files: `pipelines/__init__.py`, `schemas/__init__.py`,
   `templates/__init__.py`.
+- Baseline evidence records.
 
-No tracked test-output drift remains in `artifacts/run_history.jsonl`.
+No tracked test-output drift remains in `artifacts/run_history.jsonl`; coverage,
+build, dist, pytest cache, and CLI test artifacts are ignored.
 
-## Human Gate
+## Release Gate
 
-Project `AGENTS.md` declares Phase 0-5 git mutations forbidden:
+Not completed in this record:
 
-- no commit
-- no push
-- no reset
-- no clean
-- no stash
-
-Therefore the next transition to a frozen Route A baseline requires explicit
-human approval for at least:
-
-1. Commit the reviewed candidate changes.
-2. Re-run `python -m pytest tests -q`.
-3. Re-run `python -m control_plane.cli doctor`.
-4. Re-run installed-wheel smoke.
-5. Confirm `git status --short --branch` is clean after commit.
+1. Push local commits to remote.
+2. Tag `v0.1.0`.
+3. Publish release notes.
+4. Decide whether to commit the external project registry update in
+   `D:\agent-acceptance`.
+5. Decide whether to initialize CodeGraph after explicit approval.
 
 ## Residual Risks
 

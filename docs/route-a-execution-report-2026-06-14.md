@@ -2,12 +2,11 @@
 
 ## Result
 
-Status: human_required.
+Status: local_clean_baseline_candidate.
 
-Reason: Route A baseline candidate work is implemented and verified, but the
-project's Phase 0-5 policy requires explicit human approval before git state
-mutation. The candidate cannot become a clean frozen baseline until reviewed,
-committed, and re-verified from a clean worktree.
+Reason: Route A baseline candidate work is implemented, committed locally, and
+re-verified after commit. The branch is ahead of `origin/main`; push, tag, and
+release publication are still outside this report.
 
 ## Scope
 
@@ -26,7 +25,7 @@ In scope:
 
 Out of scope:
 
-- Commit, push, tag, reset, clean, or stash.
+- Push, tag, reset, clean, or stash.
 - Live CDP hardening.
 - Historical mojibake cleanup.
 - `CURRENT_STATE.yaml` mutation.
@@ -60,15 +59,15 @@ Governance and evidence:
 - `/rdinit` generated `AGENTS.md`, `rules/`, `docs/agent-runtime/`,
   `templates/runtime-bootstrap/`, and governance schemas.
 - `docs/route-a-baseline-candidate-2026-06-14.md` records the candidate
-  baseline evidence and human gate.
+  baseline evidence and release gate.
 - `RELEASE_CHECKLIST.md` now reports `73/73 tests PASS`, wheel install smoke,
-  and remaining clean-baseline tasks.
+  local baseline commit, and clean worktree evidence.
 
 ## Verification
 
 | Command | Output summary | Verdict |
 |---|---|---|
-| `python -m pytest tests -q` | `73 passed in 7.75s` | passed |
+| `python -m pytest tests -q` | `73 passed in 8.83s` | passed |
 | `python -m control_plane.cli doctor` | `Doctor: 9/9 checks passed` | passed |
 | `python setup.py sdist bdist_wheel` | wheel and sdist generated | passed |
 | temp venv wheel smoke | installed wheel, `devframe doctor` 9/9, `devframe init paper_iteration` created template files | passed |
@@ -76,6 +75,7 @@ Governance and evidence:
 | JSON registry check | `pending_binding`, total projects 18 | passed |
 | `git status --short --ignored .coverage artifacts` | `.coverage` and `artifacts/cli-test-*.json` are ignored | passed |
 | `git diff -- artifacts/run_history.jsonl` | no output | passed |
+| `git status --short --branch` | branch ahead of `origin/main`, no dirty baseline entries | passed |
 
 ## Reviewer Index
 
@@ -132,8 +132,9 @@ Suggested review focus:
 
 Known gaps:
 
-- Worktree is still dirty by design.
-- Commit/push/tag are blocked until explicit human approval.
+- Push/tag/release are not performed.
+- External registry update in `D:\agent-acceptance` remains separate from this
+  repository's clean baseline.
 - Live CDP remains experimental.
 - Existing mojibake is not fixed.
 - CodeGraph is not initialized; project instructions require asking before
@@ -141,13 +142,12 @@ Known gaps:
 
 ## Decision Gate
 
-Verdict: human_required.
+Verdict: local_clean_baseline_candidate.
 
-Next authorized step:
+Next optional release steps:
 
-1. Human approves git state mutation for this Route A candidate.
-2. Stage and commit the reviewed candidate changes.
-3. Re-run tests, doctor, package build, and installed-wheel smoke.
-4. Confirm clean worktree.
-5. Promote from `candidate_not_frozen` to frozen baseline only if all evidence
-   remains green.
+1. Review the local commits.
+2. Push to remote when ready.
+3. Tag `v0.1.0`.
+4. Publish release notes.
+5. Separately decide whether to commit the external project registry update.

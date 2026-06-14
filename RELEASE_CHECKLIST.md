@@ -16,14 +16,14 @@
 - [x] CI pipeline (.github/workflows/ci.yml)
 - [x] INSTALL.md + QUICKSTART.md
 - [x] Feature-complete declaration
+- [x] Commit Route A baseline candidate changes
+- [x] Clean worktree baseline record
 - [ ] Tag v0.1.0
 - [ ] Release notes
-- [ ] Commit Route A baseline candidate changes
-- [ ] Clean worktree baseline record
 
 ## Route A Baseline Candidate - 2026-06-14
 
-Status: candidate_not_frozen.
+Status: local_clean_baseline_candidate.
 
 Current evidence:
 
@@ -32,11 +32,12 @@ Current evidence:
 - `python setup.py sdist bdist_wheel` -> wheel and sdist generated.
 - Installed wheel smoke from a temp directory -> `devframe doctor` 9/9 and `devframe init paper_iteration` created template files.
 - `git diff --check` -> exit 0, with Windows line-ending warnings only.
+- `git status --short --branch` -> local branch ahead of `origin/main`, no dirty tracked or untracked baseline entries.
 
-Freeze blockers:
+Remaining release blockers:
 
-- Worktree is intentionally dirty until reviewed and committed.
-- Project `AGENTS.md` Phase 0-5 policy forbids commit/push/reset/clean/stash without human approval.
+- Tag and release notes are not created yet.
+- Changes have not been pushed to remote.
 - Live CDP remains experimental and is not part of the stable v0.1 core freeze claim.
 - Existing mojibake in historical docs/source strings remains a documentation-quality follow-up.
 
