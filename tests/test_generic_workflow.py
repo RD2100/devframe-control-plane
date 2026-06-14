@@ -1,8 +1,17 @@
 """Test control-plane workflow, registry, and CLI modules."""
 import sys
 from pathlib import Path
+
+import pytest
+
 CTRL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CTRL / "scripts"))
+
+
+@pytest.fixture(autouse=True)
+def isolated_artifacts(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEVFRAME_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+
 
 class TestWorkflowRegistry:
     def test_registry_has_entries(self):
@@ -26,6 +35,25 @@ class TestCLI:
         sys.path.insert(0, str(CTRL))
         import devframe_cli
         assert hasattr(devframe_cli, "main")
+
+    def test_doctor_supports_installed_resource_layout(self, tmp_path, monkeypatch):
+        from control_plane import cli
+
+        for rel in [
+            "schemas/pipeline.schema.json",
+            "schemas/state_transition.schema.json",
+            "schemas/evidence_spec.schema.json",
+            "schemas/context_handoff.schema.json",
+            "templates/code_project/CURRENT_STATE.yaml",
+            "templates/paper_iteration/PAPER_PROFILE.yaml",
+            "templates/context_handoff/HANDOFF_TEMPLATE.md",
+        ]:
+            path = tmp_path / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("{}", encoding="utf-8")
+
+        monkeypatch.setattr(cli, "ROOT", tmp_path)
+        assert cli.cmd_doctor() == 0
 
     def test_run_history_logs_and_tails(self):
         from run_history import log, tail
