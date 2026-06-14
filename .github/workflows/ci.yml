@@ -23,9 +23,9 @@ jobs:
       - name: Install dependencies
         run: |
           cd devframe-control-plane
-          pip install pytest pyyaml
+          pip install -e ".[dev]"
           cd ../agent-acceptance
-          pip install pytest pyyaml || true
+          pip install pytest pyyaml jsonschema || true
 
       - name: Run tests
         run: |

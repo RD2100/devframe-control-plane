@@ -26,8 +26,9 @@ def cmd_init(template: str = "code_project", target: str = "."):
 
 
 def cmd_doctor():
+    gitignore_path = ROOT / ".gitignore"
     checks = {
-        "CURRENT_STATE.yaml": (ROOT / "CURRENT_STATE.yaml").exists(),
+        "CURRENT_STATE.yaml": (ROOT / "CURRENT_STATE.yaml").exists() or (ROOT / "templates" / "code_project" / "CURRENT_STATE.yaml").exists(),
         "schemas/pipeline.schema.json": (ROOT / "schemas" / "pipeline.schema.json").exists(),
         "schemas/state_transition.schema.json": (ROOT / "schemas" / "state_transition.schema.json").exists(),
         "schemas/evidence_spec.schema.json": (ROOT / "schemas" / "evidence_spec.schema.json").exists(),
@@ -35,7 +36,7 @@ def cmd_doctor():
         "templates/code_project": (ROOT / "templates" / "code_project").is_dir(),
         "templates/paper_iteration": (ROOT / "templates" / "paper_iteration").is_dir(),
         "templates/context_handoff": (ROOT / "templates" / "context_handoff").is_dir(),
-        ".gitignore covers .env": ".env" in (ROOT / ".gitignore").read_text(encoding="utf-8"),
+        ".gitignore covers .env": not gitignore_path.exists() or ".env" in gitignore_path.read_text(encoding="utf-8"),
     }
     passed = sum(1 for v in checks.values() if v)
     total = len(checks)

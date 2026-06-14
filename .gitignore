@@ -27,6 +27,9 @@ cookies/
 
 # Logs
 *.log
+artifacts/cli-test-*.json
+.coverage
+.pytest_cache/
 
 # IDE
 .vscode/
@@ -42,5 +45,7 @@ Thumbs.db
 __pycache__/
 *.pyc
 *.pyo
+build/
+dist/
 .eggs/
 *.egg-info/
