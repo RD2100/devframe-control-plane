@@ -73,6 +73,21 @@ def audit(**overrides):
     return record
 
 
+def runtime_authorization(**overrides):
+    record = {
+        "contract_type": "RuntimeAuthorization",
+        "authorization_id": "auth-1",
+        "assignment_id": "assign-1",
+        "task_id": "task-1",
+        "status": "active",
+        "scopes": ["paper_real_content", "writelab_live_dispatch"],
+        "authorized_at": "2026-06-15T09:00:00Z",
+        "expires_at": "2026-06-15T11:00:00Z",
+    }
+    record.update(overrides)
+    return record
+
+
 def violation_codes(records):
     return {violation.code for violation in probe_runtime_contracts(records)}
 
@@ -267,3 +282,119 @@ def test_state_machine_blocks_retry_non_retryable_failure():
     assert result.code == "RETRY_NON_RETRYABLE_FAILURE"
     assert any(record.get("event_type") == "retry_rejected" for record in machine.records)
     assert any(record.get("failure_type") == "retry_non_retryable" for record in machine.records)
+
+
+def test_probe_blocks_paper_real_content_live_without_runtime_authorization():
+    records = [
+        assignment(
+            task_domain="paper",
+            dispatch_method="writelab_live",
+            paper_data_classification="real_paper_full_text",
+            created_at="2026-06-15T10:00:00Z",
+        ),
+    ]
+
+    assert "RUNTIME_AUTHORIZATION_REQUIRED" in violation_codes(records)
+
+
+def test_probe_allows_synthetic_paper_dry_run_without_runtime_authorization():
+    records = [
+        assignment(
+            task_domain="paper",
+            dispatch_method="dry_run_only",
+            paper_data_classification="synthetic",
+            created_at="2026-06-15T10:00:00Z",
+        ),
+    ]
+
+    assert "RUNTIME_AUTHORIZATION_REQUIRED" not in violation_codes(records)
+
+
+def test_probe_blocks_real_paper_content_even_when_dispatch_is_dry_run():
+    records = [
+        assignment(
+            task_domain="paper",
+            dispatch_method="dry_run_only",
+            paper_data_classification="real_paper_full_text",
+            created_at="2026-06-15T10:00:00Z",
+        ),
+    ]
+
+    assert "RUNTIME_AUTHORIZATION_REQUIRED" in violation_codes(records)
+
+
+def test_probe_blocks_synthetic_paper_live_writelab_without_runtime_authorization():
+    records = [
+        assignment(
+            task_domain="paper",
+            dispatch_method="writelab_live",
+            paper_data_classification="synthetic",
+            created_at="2026-06-15T10:00:00Z",
+        ),
+    ]
+
+    assert "RUNTIME_AUTHORIZATION_REQUIRED" in violation_codes(records)
+
+
+def test_state_machine_blocks_paper_live_dispatch_without_runtime_authorization():
+    machine = DryRunRuntimeStateMachine()
+
+    result = machine.dispatch_assignment(
+        assignment(
+            task_domain="paper",
+            dispatch_method="writelab_live",
+            paper_data_classification="real_paper_full_text",
+            created_at="2026-06-15T10:00:00Z",
+        )
+    )
+
+    active_assignments = [
+        record for record in machine.records
+        if record.get("contract_type") == "DispatchAssignment"
+    ]
+    assert not result.allowed
+    assert result.code == "RUNTIME_AUTHORIZATION_REQUIRED"
+    assert active_assignments == []
+    assert any(record.get("event_type") == "runtime_authorization_required" for record in machine.records)
+    assert any(record.get("failure_type") == "runtime_authorization_missing" for record in machine.records)
+
+
+def test_state_machine_allows_paper_live_dispatch_with_fresh_scoped_runtime_authorization():
+    machine = DryRunRuntimeStateMachine([
+        runtime_authorization(),
+    ])
+
+    result = machine.dispatch_assignment(
+        assignment(
+            task_domain="paper",
+            dispatch_method="writelab_live",
+            paper_data_classification="real_paper_full_text",
+            created_at="2026-06-15T10:00:00Z",
+        )
+    )
+
+    dispatched = next(record for record in machine.records if record.get("contract_type") == "DispatchAssignment")
+    assert result.allowed
+    assert dispatched["status"] == "dispatched"
+    assert dispatched["acceptance_authority"] is False
+    assert "task_success" not in dispatched
+    assert "final_verdict" not in dispatched
+    assert "RUNTIME_AUTHORIZATION_REQUIRED" not in violation_codes(machine.records)
+
+
+def test_state_machine_blocks_paper_live_dispatch_with_expired_runtime_authorization():
+    machine = DryRunRuntimeStateMachine([
+        runtime_authorization(expires_at="2026-06-15T09:59:59Z"),
+    ])
+
+    result = machine.dispatch_assignment(
+        assignment(
+            task_domain="paper",
+            dispatch_method="writelab_live",
+            paper_data_classification="real_paper_full_text",
+            created_at="2026-06-15T10:00:00Z",
+        )
+    )
+
+    assert not result.allowed
+    assert result.code == "RUNTIME_AUTHORIZATION_REQUIRED"

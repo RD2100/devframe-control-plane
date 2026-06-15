@@ -17,6 +17,14 @@ PROMOTION_FIELDS = {
     "release_approved",
     "final_verdict",
 }
+PAPER_REAL_CONTENT_SCOPE = "paper_real_content"
+WRITELAB_LIVE_SCOPE = "writelab_live_dispatch"
+REAL_PAPER_CLASSIFICATIONS = {
+    "real_content",
+    "real_paper_full_text",
+    "user_authorized_excerpt",
+}
+LIVE_DISPATCH_VALUES = {"live", "writelab_live", "live_writelab", "opencode_live"}
 
 
 @dataclass(frozen=True)
@@ -41,6 +49,25 @@ class DryRunRuntimeStateMachine:
         self.records = list(records or [])
 
     def dispatch_assignment(self, assignment: dict[str, Any]) -> TransitionResult:
+        auth_violation = _runtime_authorization_violation(assignment, self.records)
+        if auth_violation:
+            assignment_id = assignment.get("assignment_id", "")
+            self._audit(
+                "runtime_authorization_required",
+                assignment_id=assignment_id,
+                task_id=assignment.get("task_id"),
+                result="blocked",
+                notes=auth_violation.message,
+            )
+            self._failure(
+                "runtime_authorization_missing",
+                assignment_id=assignment_id,
+                retryable=False,
+                required_next_action="human_required",
+                error_summary=auth_violation.message,
+            )
+            return TransitionResult(False, auth_violation.code, auth_violation.message, assignment_id)
+
         duplicate = self._active_assignment_by_idempotency(assignment.get("idempotency_key"))
         if duplicate:
             assignment_id = duplicate.get("assignment_id", "")
@@ -325,6 +352,7 @@ def probe_runtime_contracts(records: Iterable[dict[str, Any]]) -> list[ProbeViol
     violations: list[ProbeViolation] = []
 
     violations.extend(_check_dispatch_promotion(assignments.values()))
+    violations.extend(_check_runtime_authorization(assignments.values(), record_list))
     violations.extend(_check_duplicate_dispatch(assignments.values()))
     violations.extend(_check_stale_completion(assignments.values(), leases))
     violations.extend(_check_overlap_locks(record_list))
@@ -359,6 +387,150 @@ def _check_dispatch_promotion(assignments: Iterable[dict[str, Any]]) -> list[Pro
                 assignment_id,
             ))
     return violations
+
+
+def _check_runtime_authorization(
+    assignments: Iterable[dict[str, Any]],
+    records: list[dict[str, Any]],
+) -> list[ProbeViolation]:
+    violations: list[ProbeViolation] = []
+    for assignment in assignments:
+        violation = _runtime_authorization_violation(assignment, records)
+        if violation:
+            violations.append(violation)
+    return violations
+
+
+def _runtime_authorization_violation(
+    assignment: dict[str, Any],
+    records: list[dict[str, Any]],
+) -> ProbeViolation | None:
+    required_scopes = _required_runtime_authorization_scopes(assignment)
+    if not required_scopes:
+        return None
+    if _has_fresh_runtime_authorization(assignment, records, required_scopes):
+        return None
+    return ProbeViolation(
+        "RUNTIME_AUTHORIZATION_REQUIRED",
+        f"Missing fresh RuntimeAuthorization for scopes: {', '.join(sorted(required_scopes))}.",
+        assignment.get("assignment_id", ""),
+    )
+
+
+def _required_runtime_authorization_scopes(assignment: dict[str, Any]) -> set[str]:
+    if not _is_paper_task(assignment):
+        return set()
+    scopes: set[str] = set()
+    if _uses_real_paper_content(assignment):
+        scopes.add(PAPER_REAL_CONTENT_SCOPE)
+    if _uses_live_writelab_dispatch(assignment):
+        scopes.add(WRITELAB_LIVE_SCOPE)
+    return scopes
+
+
+def _is_paper_task(assignment: dict[str, Any]) -> bool:
+    values = [
+        _metadata_value(assignment, "task_domain"),
+        _metadata_value(assignment, "task_family"),
+        _metadata_value(assignment, "task_type"),
+        _metadata_value(assignment, "workflow"),
+        _metadata_value(assignment, "target_system"),
+    ]
+    return any(value and ("paper" in value or "writelab" in value) for value in values)
+
+
+def _uses_real_paper_content(assignment: dict[str, Any]) -> bool:
+    classification = _metadata_value(assignment, "paper_data_classification")
+    return (
+        classification in REAL_PAPER_CLASSIFICATIONS
+        or _metadata_bool(assignment, "contains_real_paper_full_text")
+        or _metadata_bool(assignment, "real_content")
+        or _metadata_bool(assignment, "uses_real_paper_content")
+    )
+
+
+def _uses_live_writelab_dispatch(assignment: dict[str, Any]) -> bool:
+    dispatch_values = [
+        _metadata_value(assignment, "dispatch_method"),
+        _metadata_value(assignment, "dispatch_mode"),
+        _metadata_value(assignment, "writelab_mode"),
+        _metadata_value(assignment, "runtime_mode"),
+    ]
+    return (
+        any(value in LIVE_DISPATCH_VALUES for value in dispatch_values)
+        or _metadata_bool(assignment, "live_dispatch")
+        or _metadata_bool(assignment, "live_writelab")
+        or _metadata_bool(assignment, "writelab_live")
+    )
+
+
+def _has_fresh_runtime_authorization(
+    assignment: dict[str, Any],
+    records: list[dict[str, Any]],
+    required_scopes: set[str],
+) -> bool:
+    dispatch_time = _parse_time(assignment.get("created_at")) or datetime.now(timezone.utc)
+    for record in records:
+        if record.get("contract_type") != "RuntimeAuthorization":
+            continue
+        if record.get("status") != "active":
+            continue
+        if not _authorization_targets_assignment(record, assignment):
+            continue
+        scopes = _authorization_scopes(record)
+        if not required_scopes.issubset(scopes):
+            continue
+        authorized_at = _parse_time(record.get("authorized_at"))
+        expires_at = _parse_time(record.get("expires_at"))
+        if not authorized_at or not expires_at:
+            continue
+        if authorized_at <= dispatch_time <= expires_at:
+            return True
+    return False
+
+
+def _authorization_targets_assignment(
+    authorization: dict[str, Any],
+    assignment: dict[str, Any],
+) -> bool:
+    assignment_id = authorization.get("assignment_id")
+    task_id = authorization.get("task_id")
+    target_repo = authorization.get("target_repo")
+    if assignment_id and assignment_id != assignment.get("assignment_id"):
+        return False
+    if task_id and task_id != assignment.get("task_id"):
+        return False
+    if target_repo and target_repo != assignment.get("target_repo"):
+        return False
+    return bool(assignment_id or task_id or target_repo)
+
+
+def _authorization_scopes(authorization: dict[str, Any]) -> set[str]:
+    scopes = authorization.get("scopes", [])
+    if isinstance(scopes, str):
+        return {scopes}
+    if isinstance(scopes, list):
+        return {str(scope) for scope in scopes}
+    scope = authorization.get("scope")
+    if isinstance(scope, str):
+        return {scope}
+    return set()
+
+
+def _metadata_value(assignment: dict[str, Any], key: str) -> str:
+    metadata = assignment.get("task_metadata", {})
+    value = metadata.get(key) if isinstance(metadata, dict) and key in metadata else assignment.get(key)
+    return str(value).strip().lower() if value is not None else ""
+
+
+def _metadata_bool(assignment: dict[str, Any], key: str) -> bool:
+    metadata = assignment.get("task_metadata", {})
+    value = metadata.get(key) if isinstance(metadata, dict) and key in metadata else assignment.get(key)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "y"}
+    return False
 
 
 def _check_duplicate_dispatch(assignments: Iterable[dict[str, Any]]) -> list[ProbeViolation]:
@@ -506,7 +678,10 @@ def _parse_time(value: Any) -> datetime | None:
     if not isinstance(value, str):
         return None
     normalized = value.replace("Z", "+00:00")
-    parsed = datetime.fromisoformat(normalized)
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=timezone.utc)
     return parsed
